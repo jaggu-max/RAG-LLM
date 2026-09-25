@@ -125,7 +125,8 @@ def process_query(request: ChatRequest) -> ChatResponse:
         )
 
         # Step 3: Check if knowledge base should be used
-        if not request.use_knowledge_base or chroma_count() == 0:
+        # Also bypass KB for conversational / greeting queries
+        if not request.use_knowledge_base or chroma_count() == 0 or plan.intent == QueryIntent.GENERAL:
             return _general_knowledge_response(
                 query, generate_fn, model_name, conversation_id, start_time
             )
@@ -195,6 +196,22 @@ def process_query(request: ChatRequest) -> ChatResponse:
                         response_time_ms=elapsed,
                         conversation_id=conversation_id,
                     )
+
+        # Ambiguous questions use the connected model when retrieval provides
+        # no reliable evidence. Document-specific intents remain grounded.
+        if _should_fallback_to_general(plan, reranked, confidence):
+            return _general_knowledge_response(
+                query,
+                generate_fn,
+                model_name,
+                conversation_id,
+                start_time,
+                retrieval=RetrievalInfo(
+                    semantic_results=semantic_count,
+                    keyword_results=keyword_count,
+                    reranked_results=reranked_count,
+                ),
+            )
 
         # Step 9: Build context with plan awareness
         context = build_context(reranked, plan=plan) if reranked else "No matching documents found."
@@ -304,7 +321,8 @@ async def process_query_stream(request: ChatRequest) -> AsyncGenerator[str, None
         plan = route_query(query, conversation_history=history)
 
         # Retrieval
-        if not request.use_knowledge_base or chroma_count() == 0:
+        # Bypass KB for conversational / greeting queries (GENERAL intent)
+        if not request.use_knowledge_base or chroma_count() == 0 or plan.intent == QueryIntent.GENERAL:
             system = GENERAL_KNOWLEDGE_PROMPT
             answer_type = "general_knowledge"
             confidence = 0.0
@@ -321,7 +339,7 @@ async def process_query_stream(request: ChatRequest) -> AsyncGenerator[str, None
             reranked = rerank(search_query, candidates, plan=plan)
             confidence = calculate_confidence(reranked, query, plan=plan)
 
-            if not reranked or not is_confident_enough(confidence):
+            if _should_fallback_to_general(plan, reranked, confidence):
                 system = GENERAL_KNOWLEDGE_PROMPT
                 answer_type = "general_knowledge"
                 sources = []
@@ -402,6 +420,32 @@ def _general_knowledge_response(
         response_time_ms=elapsed,
         conversation_id=conversation_id,
     )
+
+
+def _should_fallback_to_general(plan: QueryPlan, reranked: list, confidence: float) -> bool:
+    """Fall back to general knowledge only when the KB has no useful evidence.
+
+    Rules:
+    - If intent is document-specific (identifier, comparison, table, etc.) → never fall back.
+    - If KB returned results AND confidence is above the threshold → use KB.
+    - Otherwise (no results OR low confidence on an ambiguous query) → general knowledge.
+    """
+    document_intents = {
+        QueryIntent.EXACT_IDENTIFIER,
+        QueryIntent.IDENTIFIER_DETAIL,
+        QueryIntent.COMPARISON,
+        QueryIntent.TABLE_LIST,
+        QueryIntent.SUMMARY,
+        QueryIntent.PAGE_LOOKUP,
+        QueryIntent.IMAGE_NOTE,
+        QueryIntent.FOLLOW_UP,
+    }
+    # Document-specific intents: always use KB (even if confidence is low)
+    if plan.intent in document_intents:
+        return False
+    # Ambiguous intents (SEMANTIC, KEYWORD, GENERAL):
+    # Fall back only when KB truly found nothing, or confidence is solidly below threshold
+    return not reranked or not is_confident_enough(confidence)
 
 
 import re

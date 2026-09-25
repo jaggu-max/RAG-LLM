@@ -75,6 +75,37 @@ _LIST_KEYWORDS = ["list all", "show all", "how many", "count", "all problems", "
 _SUMMARY_KEYWORDS = ["summarize", "summary", "summarise", "main points", "overview", "what is this document about"]
 _COMPARISON_KEYWORDS = ["compare", "difference between", "versus", "vs"]
 
+# Conversational / greeting patterns — these bypass the knowledge base entirely
+_CONVERSATIONAL_PHRASES = {
+    "hi", "hello", "hey", "hiya", "howdy", "greetings",
+    "good morning", "good afternoon", "good evening", "good night",
+    "thanks", "thank you", "thank you so much", "thanks a lot",
+    "bye", "goodbye", "see you", "see ya", "take care",
+    "ok", "okay", "got it", "cool", "nice", "great", "awesome",
+    "who are you", "what are you", "what can you do", "what is nexus",
+    "help", "how are you", "how do you do",
+}
+
+# General world-knowledge question prefixes — ONLY truly unambiguous world-fact starters.
+# Intentionally narrow: broad prefixes like 'how does', 'explain', 'tell me about'
+# are NOT here because they also match document-specific questions.
+_GENERAL_KNOWLEDGE_PREFIXES = [
+    "who invented", "who created", "who made", "who discovered", "who founded",
+    "who is the president", "who is the prime minister", "who is the ceo",
+    "who won", "who wrote", "who directed",
+    "what year did", "what year was", "what is the capital of", "what is the population of",
+]
+
+# Terms strongly suggesting a general world-knowledge question (not about uploaded docs)
+_WELL_KNOWN_ENTITIES = [
+    "chatgpt", "openai", "google", "microsoft", "amazon", "apple", "meta",
+    "python", "javascript", "java", "c++", "linux", "windows", "android", "ios",
+    "artificial intelligence", "machine learning", "deep learning", "neural network",
+    "internet", "world wide web", "blockchain", "bitcoin", "cryptocurrency",
+    "elon musk", "sam altman", "bill gates", "steve jobs", "mark zuckerberg",
+    "albert einstein", "isaac newton", "tesla", "spacex",
+]
+
 
 def extract_identifiers(query: str) -> List[str]:
     """Extract all identifiers from query text."""
@@ -147,6 +178,49 @@ def classify_intent(query: str, identifiers: List[str], target_fields: List[str]
     """Classify the primary intent of the query."""
     q_lower = query.lower().strip()
 
+    # Conversational / greeting — always bypass knowledge base
+    if q_lower in _CONVERSATIONAL_PHRASES:
+        return QueryIntent.GENERAL
+    # Very short queries (1-2 words) with no identifiers that look like small talk
+    words = q_lower.split()
+    if len(words) <= 2 and not identifiers and not any(char.isdigit() for char in q_lower):
+        if q_lower.split()[0] in {"hi", "hey", "hello", "thanks", "bye", "ok", "okay", "help", "greetings"}:
+            return QueryIntent.GENERAL
+
+    # General world-knowledge questions — bypass KB ONLY when:
+    # 1. No identifiers found (so it can't be a document lookup)
+    # 2. The query starts with an unambiguous world-fact prefix AND mentions a well-known entity
+    # 3. OR the query starts with a strictly factual prefix (who invented, when was, etc.)
+    #    AND contains no document-related terms
+    if not identifiers:
+        doc_specific_words = {
+            "document", "file", "page", "record", "uploaded", "dataset",
+            "knowledge base", "my document", "this document", "the document",
+            "project", "report", "presentation", "ppt", "pdf",
+        }
+        mentions_doc_topic = any(word in q_lower for word in doc_specific_words)
+
+        if not mentions_doc_topic:
+            mentions_well_known = any(entity in q_lower for entity in _WELL_KNOWN_ENTITIES)
+
+            # Case A: prefix match + well-known entity → definitely general
+            if mentions_well_known and any(q_lower.startswith(prefix) for prefix in _GENERAL_KNOWLEDGE_PREFIXES):
+                return QueryIntent.GENERAL
+
+            # Case B: strictly factual prefix alone (these NEVER apply to documents)
+            strictly_factual = (
+                "who invented", "who created", "who founded", "who discovered",
+                "what is the capital of", "what is the population of",
+                "what year did", "what year was",
+            )
+            if q_lower.startswith(strictly_factual) and not mentions_doc_topic:
+                return QueryIntent.GENERAL
+
+            # Case C: Contains a well-known entity but NO document context → general
+            # (handles e.g. "who invented chatgpt?", "what is openai?")
+            if mentions_well_known:
+                return QueryIntent.GENERAL
+
     # Comparison: "compare X and Y"
     if any(kw in q_lower for kw in _COMPARISON_KEYWORDS) and len(identifiers) >= 2:
         return QueryIntent.COMPARISON
@@ -170,7 +244,7 @@ def classify_intent(query: str, identifiers: List[str], target_fields: List[str]
         "picture", "photo", "diagram", "my notes", "this image", "uploaded image",
         "this document", "what is a report"
     ]
-    if any(kw in q_lower for kw in image_keywords):
+    if any(re.search(rf"\b{re.escape(kw)}\b", q_lower) for kw in image_keywords):
         return QueryIntent.IMAGE_NOTE
 
     # List/table

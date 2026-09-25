@@ -389,6 +389,13 @@ function MessageBubble({
           </div>
         )}
 
+        {/* Message Timestamp */}
+        <p className={`mt-1 font-mono text-[10px] text-[#1E1E1E]/50 ${isUser ? 'text-right' : 'text-left'}`}>
+          {message.timestamp
+            ? message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : ''}
+        </p>
+
         {/* Developer Diagnostics Toggle & Panel */}
         {!isUser && res && (
           <div className="mt-2">
