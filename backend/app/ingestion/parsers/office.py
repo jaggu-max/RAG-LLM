@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -22,12 +26,93 @@ def parse(filepath: str | Path) -> List[Tuple[str, Dict[str, Any]]]:
             return _parse_ods(filepath)
         elif ext == ".odt":
             return _parse_odt(filepath)
+        elif ext in {".doc", ".ppt", ".xls"}:
+            return _parse_legacy_office(filepath)
         else:
             log.warning("Unsupported office format: %s", ext)
             return []
     except Exception as e:
         log.error("Office parse error for %s: %s", filepath.name, e)
         raise
+
+
+def _find_libreoffice() -> str:
+    for executable in ("soffice", "soffice.com", "soffice.exe"):
+        path = shutil.which(executable)
+        if path:
+            return path
+
+    if os.name == "nt":
+        for path in (
+            Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
+            Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
+        ):
+            if path.is_file():
+                return str(path)
+
+    raise ValueError(
+        "Legacy DOC, PPT, and XLS files require LibreOffice. "
+        "Install LibreOffice and ensure soffice is available, then re-index the file."
+    )
+
+
+def _parse_legacy_office(filepath: Path) -> List[Tuple[str, Dict[str, Any]]]:
+    from app.ingestion.parsers import pdf, xlsx
+
+    ext = filepath.suffix.lower()
+    target_format = "xlsx" if ext == ".xls" else "pdf"
+    with tempfile.TemporaryDirectory(prefix="nexus-office-") as temp_dir:
+        output_dir = Path(temp_dir)
+        profile_dir = output_dir / "profile"
+        command = [
+            _find_libreoffice(),
+            f"-env:UserInstallation={profile_dir.as_uri()}",
+            "--headless",
+            "--convert-to",
+            target_format,
+            "--outdir",
+            str(output_dir),
+            str(filepath),
+        ]
+        try:
+            subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(f"LibreOffice timed out converting {filepath.suffix.upper()} file.") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or "").strip()
+            raise ValueError(
+                f"LibreOffice could not convert {filepath.suffix.upper()} file"
+                + (f": {detail[:300]}" if detail else ".")
+            ) from exc
+
+        converted_path = output_dir / f"{filepath.stem}.{target_format}"
+        if not converted_path.is_file():
+            raise ValueError(
+                f"LibreOffice did not produce a readable {target_format.upper()} file "
+                f"from {filepath.suffix.upper()}."
+            )
+
+        if ext == ".xls":
+            sections = xlsx.parse(converted_path)
+            for _, metadata in sections:
+                metadata["source_type"] = "xls"
+            return sections
+
+        sections = pdf.parse(converted_path)
+        if ext == ".ppt":
+            for _, metadata in sections:
+                metadata["slide_number"] = metadata.get("page_number")
+                metadata["source_type"] = "ppt"
+        else:
+            for _, metadata in sections:
+                metadata["source_type"] = "doc"
+        return sections
 
 
 def _parse_rtf(filepath: Path) -> List[Tuple[str, Dict[str, Any]]]:

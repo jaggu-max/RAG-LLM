@@ -1,9 +1,10 @@
 import { NavLink } from 'react-router-dom';
 import { MessageSquare, Database, BarChart3, Settings, X, Zap, Circle, Plus, Trash2 } from 'lucide-react';
-import type { HealthStatus, Conversation } from '../types';
+import type { HealthStatus, ImageEngineStatus, Conversation } from '../types';
 
 interface Props {
   health: HealthStatus | null;
+  imageEngineStatus: ImageEngineStatus | null;
   isOpen: boolean;
   onClose: () => void;
   conversations?: Conversation[];
@@ -22,6 +23,7 @@ const navItems = [
 
 export default function Sidebar({
   health,
+  imageEngineStatus,
   isOpen,
   onClose,
   conversations = [],
@@ -137,6 +139,7 @@ export default function Sidebar({
         <div className="space-y-2">
           <StatusRow label="Backend API" status={health?.backend || 'online'} />
           <StatusRow label="Ollama AI (gemma3:4b)" status={health?.lmstudio || 'ready'} extra={['online', 'ready', 'running', 'ok'].includes((health?.lmstudio || 'ready').toLowerCase()) ? 'LOCAL' : undefined} />
+          <StatusRow label="ComfyUI Image Engine" status={imageEngineStatus?.status || 'checking'} />
         </div>
 
       </div>

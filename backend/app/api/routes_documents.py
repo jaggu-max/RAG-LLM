@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, UploadFile, File
-from typing import Optional
+import json
 
-from app.models.schemas import DocumentListResponse, DocumentResponse, DocumentStatus, DocumentUploadResponse
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+
+from app.core.config import settings
+from app.ingestion.processor import resolve_document_file_path
+from app.models.schemas import (
+    DocumentBatchItemResponse,
+    DocumentBatchUploadResponse,
+    DocumentListResponse,
+    DocumentResponse,
+    DocumentStatus,
+    DocumentUploadResponse,
+)
+from app.models.database import update_document
 from app.services.document_service import (
     delete_document_by_id,
     get_document_by_id,
     list_documents,
+    process_staged_document,
+    process_staged_documents,
+    reprocess_ocr_document,
     trigger_reindex,
     upload_document,
 )
@@ -33,6 +47,7 @@ async def get_documents():
             indexed_at=d.get("indexed_at"),
             updated_at=d.get("updated_at"),
             file_hash=d.get("file_hash", ""),
+            error_message=d.get("error_message") or None,
         ))
     return DocumentListResponse(documents=items, total=len(items))
 
@@ -53,6 +68,7 @@ async def get_document(doc_id: str):
         indexed_at=doc.get("indexed_at"),
         updated_at=doc.get("updated_at"),
         file_hash=doc.get("file_hash", ""),
+        error_message=doc.get("error_message") or None,
     )
 
 
@@ -207,22 +223,69 @@ async def download_document_file(doc_id: str):
 
 
 @router.post("/documents/upload", response_model=DocumentUploadResponse)
-async def upload(file: UploadFile = File(...)):
+async def upload(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
     """Upload a document for ingestion."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Empty file")
-
     try:
-        result = await upload_document(file.filename, content)
+        content = await file.read(settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 1)
+        result = await upload_document(file.filename, content, file.content_type)
+        background_tasks.add_task(process_staged_document, result["document_id"])
         return DocumentUploadResponse(**result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        await file.close()
+
+
+@router.post("/documents/upload/batch", response_model=DocumentBatchUploadResponse)
+async def upload_batch(
+    background_tasks: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+):
+    """Stage multiple files and process accepted items outside the async request."""
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required.")
+
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    results = []
+    queued_ids = []
+    for file in files:
+        filename = file.filename or "(unnamed file)"
+        try:
+            content = await file.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ValueError(f"File too large. Maximum: {settings.MAX_UPLOAD_SIZE_MB} MB")
+            staged = await upload_document(filename, content, file.content_type)
+            queued_ids.append(staged["document_id"])
+            results.append(DocumentBatchItemResponse(
+                filename=staged["filename"],
+                document_id=staged["document_id"],
+                status=DocumentStatus.PENDING,
+            ))
+        except ValueError as exc:
+            results.append(DocumentBatchItemResponse(
+                filename=filename,
+                status=DocumentStatus.FAILED,
+                error_message=str(exc),
+            ))
+        finally:
+            await file.close()
+
+    if queued_ids:
+        background_tasks.add_task(process_staged_documents, queued_ids)
+
+    accepted = len(queued_ids)
+    return DocumentBatchUploadResponse(
+        documents=results,
+        total=len(results),
+        accepted=accepted,
+        rejected=len(results) - accepted,
+    )
 
 
 @router.delete("/documents/{doc_id}")
@@ -235,20 +298,23 @@ async def delete_document(doc_id: str):
 
 
 @router.post("/documents/{doc_id}/reindex")
-async def reindex_document(doc_id: str):
+async def reindex_document(doc_id: str, background_tasks: BackgroundTasks):
     """Force re-index of a specific document."""
-    result = trigger_reindex(doc_id)
-    if not result:
+    doc = get_document_by_id(doc_id)
+    if not doc or not resolve_document_file_path(doc["file_path"]).is_file():
         raise HTTPException(status_code=404, detail="Document not found or file missing")
-    return {"message": "Document re-indexed successfully", "document_id": result}
+    update_document(doc_id, status="processing", error_message="")
+    background_tasks.add_task(trigger_reindex, doc_id)
+    return {"message": "Document re-index scheduled", "document_id": doc_id, "status": "processing"}
 
 
 @router.post("/documents/{doc_id}/reprocess_ocr")
-async def reprocess_ocr(doc_id: str):
+async def reprocess_ocr(doc_id: str, background_tasks: BackgroundTasks):
     """Force purge of old placeholder chunks and re-run OCR & vision fallback."""
-    from app.services.document_service import reprocess_ocr_document
-    result = reprocess_ocr_document(doc_id)
-    if not result:
+    doc = get_document_by_id(doc_id)
+    if not doc or not resolve_document_file_path(doc["file_path"]).is_file():
         raise HTTPException(status_code=404, detail="Document not found or physical file missing")
-    return {"message": "OCR reprocessed successfully", "document_id": result}
+    update_document(doc_id, status="processing", error_message="")
+    background_tasks.add_task(reprocess_ocr_document, doc_id)
+    return {"message": "OCR reprocessing scheduled", "document_id": doc_id, "status": "processing"}
 

@@ -21,7 +21,8 @@ RULES:
 9. For definition or explanation questions, give only the definition from the context.
 10. Preserve all identifiers, codes, numbers, and technical terms EXACTLY as they appear in the documents.
 11. If multiple documents are relevant, distinguish them clearly in your response.
-12. If evidence is incomplete, clearly state what is supported and what is not."""
+12. If evidence is incomplete, clearly state what is supported and what is not.
+13. Return only the user-facing answer. Never include private analysis, hidden reasoning, planning, or draft text."""
 
 
 # ── Identifier Record Prompt ──────────────────────────────
@@ -144,7 +145,9 @@ Guidelines:
 - Do NOT say you cannot find information in the knowledge base — for general questions, use your own knowledge.
 - Respond naturally and warmly to greetings or small talk.
 - Be concise, accurate, helpful, and professional.
-- Format your answer clearly using bullet points or short paragraphs where appropriate."""
+- Format your answer clearly using bullet points or short paragraphs where appropriate.
+- Start directly with the answer. Never narrate your process or refer to "the user" in third person.
+- Return only the final user-facing answer. Never include internal analysis, hidden reasoning, planning, or draft text."""
 
 
 # ── Prompt Selector ──────────────────────────────────────
@@ -165,4 +168,10 @@ def get_prompt_for_intent(intent: str) -> str:
         QueryIntent.FOLLOW_UP: SYSTEM_PROMPT,
         QueryIntent.GENERAL: SYSTEM_PROMPT,
     }
-    return mapping.get(intent, SYSTEM_PROMPT)
+    prompt = mapping.get(intent, SYSTEM_PROMPT)
+    return (
+        f"{prompt}\n\n"
+        "OUTPUT RULE: Return only the final user-facing answer. Do not include private analysis, "
+        "hidden reasoning, planning, or draft text. Start directly with the answer; never narrate "
+        "your process or refer to the user in third person."
+    )

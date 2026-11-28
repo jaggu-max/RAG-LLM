@@ -27,6 +27,10 @@ async def lifespan(app: FastAPI):
     init_db()
     from app.models.conversation_db import init_conversation_db
     init_conversation_db()
+    import asyncio
+    from app.services.image_generation_service import image_generation_service
+
+    image_recovery_task = asyncio.create_task(image_generation_service.resume_pending_jobs())
 
     # 2. Initialize ChromaDB
     from app.models.database import get_chroma_client
@@ -39,10 +43,21 @@ async def lifespan(app: FastAPI):
         try:
             from app.services.embedding_service import EmbeddingService
             svc = EmbeddingService()
-            svc.is_ready()
+            if not svc.is_ready():
+                return
             log.info("✓ Embedding model ready (dim=%d)", svc.dimension)
         except Exception as e:
             log.warning("Embedding preload deferred: %s", e)
+            return
+
+        try:
+            from app.services.conversation_history_service import index_pending_history_messages
+
+            indexed = index_pending_history_messages()
+            if indexed:
+                log.info("✓ Conversation archive semantic index updated: %d messages", indexed)
+        except Exception as e:
+            log.warning("Conversation archive semantic indexing deferred: %s", e)
 
     threading.Thread(target=_preload_embeddings, daemon=True).start()
 
@@ -73,6 +88,11 @@ async def lifespan(app: FastAPI):
     # ── Shutdown ─────────────────────────────────────
     from app.ingestion.watcher import stop_watcher
     stop_watcher()
+    image_recovery_task.cancel()
+    try:
+        await image_recovery_task
+    except asyncio.CancelledError:
+        pass
     log.info("NEXUS backend shut down.")
 
 
@@ -102,6 +122,7 @@ def create_app() -> FastAPI:
     from app.api.routes_reindex import router as reindex_router
     from app.api.routes_conversations import router as conversations_router
     from app.api.routes_debug import router as debug_router
+    from app.api.routes_images import router as images_router
 
     app.include_router(health_router, prefix="/api", tags=["Health"])
     app.include_router(chat_router, prefix="/api", tags=["Chat"])
@@ -111,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(reindex_router, prefix="/api", tags=["Reindex"])
     app.include_router(conversations_router, prefix="/api", tags=["Conversations"])
     app.include_router(debug_router, prefix="/api", tags=["Debug"])
+    app.include_router(images_router, prefix="/api", tags=["Images"])
 
     return app
 

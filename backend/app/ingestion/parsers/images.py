@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-import requests
-
-from app.core.config import settings
 from app.core.logging import get_logger
 from app.utils.text import clean_text
 
@@ -28,10 +24,10 @@ FORBIDDEN_PLACEHOLDERS = [
 def _is_forbidden_placeholder(text: str) -> bool:
     """Check if text is a generic placeholder or status message."""
     t_lower = text.lower().strip()
-    for ph in FORBIDDEN_PLACEHOLDERS:
-        if ph in t_lower:
-            return True
-    return False
+    return (
+        t_lower in {placeholder for placeholder in FORBIDDEN_PLACEHOLDERS if placeholder != "[image:"}
+        or t_lower.startswith("[image:")
+    )
 
 
 def _preprocess_image(filepath: Path) -> List[Any]:
@@ -147,34 +143,19 @@ def _run_easyocr(variants: List[Any]) -> str:
 
 
 def _call_ollama_vision_fallback(filepath: Path) -> str:
-    """Call Ollama local vision endpoint to accurately transcribe handwritten/printed image text."""
-    try:
-        url = f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/generate"
-        with open(filepath, "rb") as f:
-            b64_img = base64.b64encode(f.read()).decode("utf-8")
+    """Transcribe text and describe image content with an installed local vision model."""
+    from app.providers.local_qwen_provider import local_qwen_provider
 
-        prompt = (
-            "You are an expert OCR transcription assistant. Transcribe ALL handwritten and printed text in this image accurately. "
-            "Preserve headings, paragraphs, numbered lists, bullet points, and key formatting exactly as written. "
-            "Do NOT summarize or omit any written details."
-        )
-
-        payload = {
-            "model": "gemma3:4b",
-            "prompt": prompt,
-            "images": [b64_img],
-            "stream": False,
-        }
-
-        resp = requests.post(url, json=payload, timeout=20)
-        if resp.status_code == 200:
-            data = resp.json()
-            raw_res = data.get("response", "").strip()
-            if raw_res and not _is_forbidden_placeholder(raw_res):
-                return raw_res
-    except Exception as e:
-        log.debug("Ollama vision fallback failed: %s", e)
-    return ""
+    answer, _ = local_qwen_provider.generate_with_images(
+        prompt=(
+            "Describe the meaningful visual content in this image for document search. "
+            "Accurately transcribe all readable printed or handwritten text, preserve its "
+            "structure, and include a concise description of non-text visual information. "
+            "Do not invent details."
+        ),
+        image_paths=[str(filepath)],
+    )
+    return answer
 
 
 def _extract_layout_blocks_tesseract(img: Any) -> List[Dict[str, Any]]:

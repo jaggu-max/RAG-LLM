@@ -35,11 +35,15 @@ class Settings(BaseSettings):
     LMSTUDIO_BASE_URL: str = "http://127.0.0.1:11434/v1"
     LMSTUDIO_MODEL: str = "qwen2.5:7b"
 
+    # ── Local ComfyUI image generation ─────────────────
+    COMFYUI_BASE_URL: str = "http://127.0.0.1:8188"
+    COMFYUI_GENERATION_TIMEOUT_SECONDS: int = 1800
 
     # ── Memory & Storage Paths ──────────────────────
     CONVERSATION_MEMORY_LIMIT: int = 10
     CHROMA_PATH: str = str(_BACKEND_DIR / "chroma_db")
     CHROMA_COLLECTION: str = "nexus_documents"
+    GENERATED_IMAGES_PATH: str = str(_BACKEND_DIR / "generated_images")
     DATASET_PATH: str = str(_BACKEND_DIR / "dataset")
     UPLOAD_PATH: str = str(_BACKEND_DIR / "uploads")
     DB_PATH: str = str(_BACKEND_DIR / "nexus.db")
@@ -80,5 +84,11 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Ensure directories exist
-for p in (settings.DATASET_PATH, settings.UPLOAD_PATH, settings.CHROMA_PATH, os.path.dirname(settings.CONVERSATIONS_DB_PATH)):
+for p in (
+    settings.DATASET_PATH,
+    settings.UPLOAD_PATH,
+    settings.CHROMA_PATH,
+    settings.GENERATED_IMAGES_PATH,
+    os.path.dirname(settings.CONVERSATIONS_DB_PATH),
+):
     os.makedirs(p, exist_ok=True)

@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { Upload, FileText, Trash2, RefreshCw, Database, CheckCircle2, AlertCircle, Loader2, Eye, X } from 'lucide-react';
-import { getDocuments, uploadDocument, deleteDocument, reindexDocument, reindexAll, getDocumentContent } from '../services/api';
+import { getDocuments, uploadDocuments, deleteDocument, reindexDocument, reindexAll, getDocumentContent } from '../services/api';
 import DocumentViewerModal from '../components/DocumentViewerModal';
 import type { DocumentItem } from '../types';
+import axios from 'axios';
 
 interface DocumentPreviewData {
   id: string;
@@ -16,6 +17,14 @@ interface DocumentPreviewData {
   chunks: Array<{ chunk_id: string; text: string }>;
 }
 
+interface UploadItemState {
+  filename: string;
+  documentId?: string;
+  percent: number;
+  status: 'uploading' | 'pending' | 'processing' | 'indexed' | 'failed';
+  errorMsg?: string;
+}
+
 export default function KnowledgeBasePage() {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -26,70 +35,111 @@ export default function KnowledgeBasePage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'document' | 'chunks' | 'full'>('document');
 
-  const [uploadState, setUploadState] = useState<{
-    filename: string;
-    percent: number;
-    status: 'uploading' | 'indexing' | 'success' | 'error';
-    errorMsg?: string;
-  } | null>(null);
+  const [uploadStates, setUploadStates] = useState<UploadItemState[]>([]);
 
-  const fetchDocs = async () => {
+  const fetchDocs = useCallback(async () => {
     try {
       const res = await getDocuments();
       setDocuments(res.documents);
+      setUploadStates(current => {
+        let changed = false;
+        const next = current.map(item => {
+          if (!item.documentId) return item;
+          const doc = res.documents.find(candidate => candidate.id === item.documentId);
+          if (!doc) return item;
+          const status = doc.status;
+          const percent = status === 'failed' ? 0 : 100;
+          const errorMsg = doc.error_message || undefined;
+          if (item.status === status && item.percent === percent && item.errorMsg === errorMsg) {
+            return item;
+          }
+          changed = true;
+          return { ...item, percent, status, errorMsg };
+        });
+        return changed ? next : current;
+      });
     } catch (e) {
       console.error('Failed to fetch documents:', e);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  useEffect(() => { fetchDocs(); }, []);
+  useEffect(() => { void fetchDocs(); }, [fetchDocs]);
 
   const onDrop = useCallback(async (acceptedFiles: File[]) => {
+    if (!acceptedFiles.length) return;
     setUploading(true);
-    for (const file of acceptedFiles) {
-      setUploadState({ filename: file.name, percent: 0, status: 'uploading' });
-      try {
-        await uploadDocument(file, (percent) => {
-          setUploadState({
-            filename: file.name,
-            percent: percent === 100 ? 99 : percent,
-            status: percent === 100 ? 'indexing' : 'uploading',
-          });
-        });
-        setUploadState({ filename: file.name, percent: 100, status: 'success' });
-        setTimeout(() => {
-          setUploadState(null);
-        }, 4000);
-      } catch (e: any) {
-        console.error('Upload failed:', e);
-        const msg = e.response?.data?.detail || e.message;
-        setUploadState({ filename: file.name, percent: 0, status: 'error', errorMsg: msg });
-        setTimeout(() => {
-          setUploadState(null);
-        }, 6000);
-      }
+    setUploadStates(acceptedFiles.map(file => ({
+      filename: file.name,
+      percent: 0,
+      status: 'uploading',
+    })));
+    try {
+      const response = await uploadDocuments(acceptedFiles, percent => {
+        setUploadStates(current => current.map(item => ({
+          ...item,
+          percent,
+        })));
+      });
+      setUploadStates(response.documents.map(item => ({
+        filename: item.filename,
+        documentId: item.document_id || undefined,
+        percent: item.status === 'failed' ? 0 : 100,
+        status: item.status,
+        errorMsg: item.error_message || undefined,
+      })));
+      await fetchDocs();
+    } catch (error: unknown) {
+      console.error('Batch upload failed:', error);
+      const message = axios.isAxiosError(error)
+        ? error.response?.data?.detail || error.message
+        : error instanceof Error ? error.message : 'Upload failed.';
+      setUploadStates(acceptedFiles.map(file => ({
+        filename: file.name,
+        percent: 0,
+        status: 'failed',
+        errorMsg: String(message),
+      })));
+    } finally {
+      setUploading(false);
     }
-    setUploading(false);
-    fetchDocs();
-  }, []);
+  }, [fetchDocs]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    disabled: uploading,
     accept: {
       'application/pdf': ['.pdf'],
+      'application/msword': ['.doc'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+      'application/vnd.ms-powerpoint': ['.ppt'],
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+      'application/vnd.ms-excel': ['.xls'],
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
       'text/plain': ['.txt'],
       'text/markdown': ['.md'],
+      'text/rtf': ['.rtf'],
       'text/csv': ['.csv'],
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+      'text/html': ['.html', '.htm'],
       'application/json': ['.json'],
       'image/png': ['.png'],
       'image/jpeg': ['.jpg', '.jpeg'],
+      'image/webp': ['.webp'],
     },
+    onDropRejected: rejected => setUploadStates(rejected.map(({ file, errors }) => ({
+      filename: file.name,
+      percent: 0,
+      status: 'failed',
+      errorMsg: errors.map(error => error.message).join(' '),
+    }))),
   });
+
+  useEffect(() => {
+    if (!documents.some(doc => doc.status === 'pending' || doc.status === 'processing')) return;
+    const timer = window.setInterval(() => { void fetchDocs(); }, 1500);
+    return () => window.clearInterval(timer);
+  }, [documents, fetchDocs]);
 
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -205,29 +255,35 @@ export default function KnowledgeBasePage() {
           ) : (
             <>
               <p className="font-display text-base font-bold text-[#1E1E1E] mb-1 uppercase tracking-tight">Drag & Drop files here</p>
-              <p className="font-mono text-xs text-[#1E1E1E]/70">or click to browse • PDF, DOCX, CSV, XLSX, TXT, MD, PPTX, JSON, Images</p>
+              <p className="font-mono text-xs text-[#1E1E1E]/70">or click to browse • PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT, RTF, CSV, MD, HTML, JSON, JPG, PNG, WEBP</p>
             </>
           )}
         </div>
 
         {/* Upload Progress Indicator */}
-        {uploadState && (
-          <div className="bg-white border-2 border-[#1E1E1E] shadow-[4px_4px_0px_#1E1E1E] p-4 mb-6 transition-all duration-300">
-            <div className="flex items-center justify-between font-mono text-xs font-bold mb-2">
-              <span className="truncate max-w-[300px] text-[#1E1E1E]">{uploadState.filename}</span>
-              <span className={`uppercase ${uploadState.status === 'error' ? 'text-red-600' : 'text-[#DB4A2B]'}`}>
-                {uploadState.status === 'uploading' && `Uploading... ${uploadState.percent}%`}
-                {uploadState.status === 'indexing' && `Indexing Document... 99%`}
-                {uploadState.status === 'success' && `100% — Successfully Uploaded!`}
-                {uploadState.status === 'error' && `Upload Failed: ${uploadState.errorMsg || 'Error'}`}
-              </span>
-            </div>
-            <div className="w-full bg-[#E4E2DD] border border-[#1E1E1E] h-4 overflow-hidden relative">
-              <div
-                className={`h-full transition-all duration-300 ease-out ${uploadState.status === 'error' ? 'bg-red-600' : 'bg-[#DB4A2B]'}`}
-                style={{ width: `${uploadState.percent}%` }}
-              />
-            </div>
+        {uploadStates.length > 0 && (
+          <div className="space-y-3 mb-6">
+            {uploadStates.map((item, index) => (
+              <div key={`${item.documentId || item.filename}-${index}`} className="bg-white border-2 border-[#1E1E1E] shadow-[4px_4px_0px_#1E1E1E] p-4">
+                <div className="flex items-center justify-between gap-3 font-mono text-xs font-bold mb-2">
+                  <span className="truncate text-[#1E1E1E]">{item.filename}</span>
+                  <span className={`shrink-0 uppercase ${item.status === 'failed' ? 'text-red-600' : 'text-[#DB4A2B]'}`}>
+                    {item.status === 'uploading' && `Uploading ${item.percent}%`}
+                    {item.status === 'pending' && 'Queued'}
+                    {item.status === 'processing' && 'Processing'}
+                    {item.status === 'indexed' && 'Indexed'}
+                    {item.status === 'failed' && 'Failed'}
+                  </span>
+                </div>
+                <div className="w-full bg-[#E4E2DD] border border-[#1E1E1E] h-3 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${item.status === 'failed' ? 'bg-red-600' : 'bg-[#DB4A2B]'} ${item.status === 'processing' ? 'animate-pulse' : ''}`}
+                    style={{ width: `${item.percent}%` }}
+                  />
+                </div>
+                {item.errorMsg && <p className="mt-2 text-xs text-red-700">{item.errorMsg}</p>}
+              </div>
+            ))}
           </div>
         )}
 
@@ -271,6 +327,7 @@ export default function KnowledgeBasePage() {
                       <td className="px-4 py-3 border-r-2 border-[#1E1E1E] hidden md:table-cell font-bold">{doc.chunks}</td>
                       <td className="px-4 py-3 border-r-2 border-[#1E1E1E]">
                         <StatusBadge status={doc.status} />
+                        {doc.error_message && <p className="mt-1 max-w-[220px] text-[10px] text-red-700" title={doc.error_message}>{doc.error_message}</p>}
                       </td>
                       <td className="px-4 py-3 border-r-2 border-[#1E1E1E] hidden lg:table-cell font-mono text-[10px]">
                         {doc.updated_at ? new Date(doc.updated_at).toLocaleDateString() : '—'}

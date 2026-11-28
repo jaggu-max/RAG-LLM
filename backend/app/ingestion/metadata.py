@@ -11,11 +11,12 @@ from typing import Any, Dict
 from app.utils.hashing import hash_file
 
 EXTENSION_MAP = {
-    ".pdf": "pdf", ".docx": "docx", ".doc": "docx",
+    ".pdf": "pdf", ".docx": "docx", ".doc": "doc",
+    ".ppt": "ppt", ".pptx": "pptx", ".xls": "xls",
     ".txt": "txt", ".md": "markdown",
-    ".csv": "csv", ".xlsx": "xlsx", ".xls": "xlsx",
-    ".pptx": "pptx",
-    ".png": "image", ".jpg": "image", ".jpeg": "image",
+    ".csv": "csv", ".xlsx": "xlsx",
+    ".html": "html", ".htm": "html",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
     ".json": "json",
     ".rtf": "rtf", ".ods": "ods", ".odt": "odt",
 }

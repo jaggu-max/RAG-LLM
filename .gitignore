@@ -35,8 +35,12 @@ frontend/build/
 
 # Data
 backend/chroma_db/
+chroma_db/
+backend/previews/
 backend/uploads/*
 !backend/uploads/.gitkeep
+backend/generated_images/*
+!backend/generated_images/.gitkeep
 backend/dataset/*
 !backend/dataset/.gitkeep
 backend/data/*.db
@@ -50,3 +54,27 @@ backend/data/*.sqlite3
 # Logs
 *.log
 logs/
+
+# Private local database
+backend/nexus.db
+backend/*.db
+*.sqlite
+*.sqlite3
+
+# Generated images
+backend/generated_images/
+generated_images/
+outputs/
+
+# Private uploads
+backend/uploads/
+backend/user_uploads/
+uploads/
+
+# Credentials and secrets
+.env
+.env.*
+!.env.example
+credentials/
+secrets/
+*service-account*.json

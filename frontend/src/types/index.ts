@@ -4,6 +4,7 @@ export interface ChatRequest {
   message: string;
   model: string;
   conversation_id?: string;
+  attachment_ids?: string[];
   use_knowledge_base: boolean;
 }
 
@@ -47,6 +48,16 @@ export interface ChatMessage {
   content: string;
   timestamp: Date;
   response?: ChatResponse;
+  attachments?: ChatAttachment[];
+}
+
+export interface ChatAttachment {
+  id: string;
+  conversation_id: string;
+  filename: string;
+  content_type: string;
+  created_at: string;
+  file_url: string;
 }
 
 export interface ConversationMessage {
@@ -58,6 +69,7 @@ export interface ConversationMessage {
   answer_type?: string;
   confidence?: number;
   created_at: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface Conversation {
@@ -66,6 +78,8 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   messages?: ConversationMessage[];
+  images?: ImageGenerationJob[];
+  attachments?: ChatAttachment[];
 }
 
 export interface DocumentItem {
@@ -78,11 +92,24 @@ export interface DocumentItem {
   indexed_at?: string;
   updated_at?: string;
   file_hash: string;
+  error_message?: string | null;
 }
 
 export interface DocumentListResponse {
   documents: DocumentItem[];
   total: number;
+}
+
+export interface DocumentBatchUploadResponse {
+  documents: Array<{
+    filename: string;
+    document_id?: string | null;
+    status: 'pending' | 'processing' | 'indexed' | 'failed';
+    error_message?: string | null;
+  }>;
+  total: number;
+  accepted: number;
+  rejected: number;
 }
 
 export interface HealthStatus {
@@ -92,6 +119,40 @@ export interface HealthStatus {
   gemini: string;
   lmstudio: string;
   watcher: string;
+}
+
+export type ImageResolution = '384x384' | '512x512' | '512x768' | '768x512';
+
+export interface ImageEngineStatus {
+  status: 'online' | 'offline' | 'generating';
+  active_jobs: number;
+  checkpoint_ready?: boolean | null;
+  checkpoint_error?: string | null;
+  checkpoint_download_url?: string | null;
+  checkpoint_directory?: string | null;
+}
+
+export interface ImageGenerationRequest {
+  prompt: string;
+  resolution: ImageResolution;
+  conversation_id?: string;
+  record_in_conversation?: boolean;
+}
+
+export interface ImageGenerationJob {
+  image_id: string;
+  status: 'queued' | 'generating' | 'completed' | 'failed';
+  prompt: string;
+  resolution: ImageResolution;
+  created_at: string;
+  conversation_id?: string | null;
+  image_url?: string | null;
+  download_url?: string | null;
+  error?: string | null;
+}
+
+export interface ImageGenerationHistoryResponse {
+  images: ImageGenerationJob[];
 }
 
 export interface ModelInfo {

@@ -13,7 +13,7 @@ from app.ingestion.metadata import detect_dataset_type, extract_metadata
 from app.models.database import (
     add_to_chroma, delete_fts_by_document, delete_from_chroma,
     get_document, get_document_by_path, insert_document, insert_fts_chunks,
-    update_document,  
+    list_documents as db_list_documents, update_document,
 )       
 from app.utils.hashing import hash_file
 
@@ -23,8 +23,12 @@ log = get_logger(__name__)
 PARSER_MAP = {
     "pdf": "app.ingestion.parsers.pdf",
     "docx": "app.ingestion.parsers.docx",
+    "doc": "app.ingestion.parsers.office",
+    "ppt": "app.ingestion.parsers.office",
+    "xls": "app.ingestion.parsers.office",
     "txt": "app.ingestion.parsers.txt",
     "markdown": "app.ingestion.parsers.markdown",
+    "html": "app.ingestion.parsers.html",
     "csv": "app.ingestion.parsers.csv",
     "xlsx": "app.ingestion.parsers.xlsx",
     "pptx": "app.ingestion.parsers.pptx",
@@ -36,11 +40,12 @@ PARSER_MAP = {
 }
 
 EXTENSION_TO_TYPE = {
-    ".pdf": "pdf", ".docx": "docx", ".doc": "docx",
+    ".pdf": "pdf", ".docx": "docx", ".doc": "doc",
+    ".ppt": "ppt", ".pptx": "pptx", ".xls": "xls",
     ".txt": "txt", ".md": "markdown",
-    ".csv": "csv", ".xlsx": "xlsx", ".xls": "xlsx",
-    ".pptx": "pptx",
-    ".png": "image", ".jpg": "image", ".jpeg": "image",
+    ".csv": "csv", ".xlsx": "xlsx",
+    ".html": "html", ".htm": "html",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
     ".json": "json",
     ".rtf": "rtf", ".ods": "ods", ".odt": "odt",
 }
@@ -83,7 +88,12 @@ def resolve_document_file_path(filepath: str | Path) -> Path:
     return p
 
 
-def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optional[str] = None) -> Optional[str]:
+def process_file(
+    filepath: str | Path,
+    force: bool = False,
+    target_doc_id: Optional[str] = None,
+    display_filename: Optional[str] = None,
+) -> Optional[str]:
     """Process a single file: parse → chunk → embed → store.
 
     Returns the document_id on success, or None on failure.
@@ -109,6 +119,11 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
         existing = get_document_by_path(str(filepath))
     if not existing:
         existing = get_document_by_path(filepath.name)
+    indexed_filename = (
+        display_filename
+        or (existing.get("filename") if existing else None)
+        or filepath.name
+    )
 
     if existing and existing["file_hash"] == file_hash and not force and existing.get("status") == "indexed":
         log.info("File unchanged (hash match): %s", filepath.name)
@@ -130,7 +145,7 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
     # Create/update document record
     doc_record = {
         "id": doc_id,
-        "filename": filepath.name,
+        "filename": indexed_filename,
         "file_type": file_type,
         "file_path": str(filepath),
         "size_bytes": filepath.stat().st_size,
@@ -155,12 +170,12 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
 
         if not parsed_sections:
             update_document(doc_id, status="failed", error_message="No readable content found")
-            log.warning("No content extracted from: %s", filepath.name)
+            log.warning("No content extracted from: %s", indexed_filename)
             return None
 
         # 2. Detect dataset type & extract structured records
         all_text = "\n\n".join(text for text, _ in parsed_sections)
-        dataset_type = detect_dataset_type(filepath, all_text)
+        dataset_type = detect_dataset_type(indexed_filename, all_text)
 
         # Extract structured records if PDF
         structured_records = []
@@ -168,7 +183,7 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
             try:
                 from app.ingestion.parsers.pdf import extract_structured_records_from_pages
                 structured_records = extract_structured_records_from_pages(
-                    parsed_sections, filepath.name, doc_id
+                    parsed_sections, indexed_filename, doc_id
                 )
                 if structured_records:
                     from app.models.database import insert_structured_records
@@ -181,11 +196,11 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
         all_chunks = []
         for section_text, section_meta in parsed_sections:
             chunk_meta = {
-                "file_name": filepath.name,
+                **section_meta,
+                "file_name": indexed_filename,
                 "file_type": file_type,
                 "file_path": str(filepath),
                 "dataset_type": dataset_type,
-                **section_meta,
             }
             chunks = chunk_text(section_text, chunk_meta, doc_id)
             all_chunks.extend(chunks)
@@ -199,7 +214,7 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
                     "document_id": doc_id,
                     "text": sr_text,
                     "metadata": {
-                        "file_name": filepath.name,
+                        "file_name": indexed_filename,
                         "file_type": file_type,
                         "file_path": str(filepath),
                         "dataset_type": dataset_type,
@@ -238,11 +253,11 @@ def process_file(filepath: str | Path, force: bool = False, target_doc_id: Optio
             indexed_at=__import__("app.utils.dates", fromlist=["now_iso"]).now_iso(),
         )
 
-        log.info("✓ Indexed: %s → %d chunks [%s] (%d structured records)", filepath.name, len(all_chunks), dataset_type, len(structured_records))
+        log.info("✓ Indexed: %s → %d chunks [%s] (%d structured records)", indexed_filename, len(all_chunks), dataset_type, len(structured_records))
         return doc_id
 
     except Exception as e:
-        log.error("Processing failed for %s: %s", filepath.name, e)
+        log.error("Processing failed for %s: %s", indexed_filename, e)
         log.debug(traceback.format_exc())
         update_document(doc_id, status="failed", error_message=str(e)[:500])
         return None
@@ -288,14 +303,29 @@ def reindex_document(doc_id: str) -> Optional[str]:
 def index_all_files() -> int:
     """Index all files in the dataset directory."""
     dataset_dir = Path(settings.DATASET_PATH)
-    if not dataset_dir.exists():
-        return 0
-
     count = 0
+    indexed_paths: set[str] = set()
+
+    for doc in db_list_documents():
+        fp = resolve_document_file_path(doc.get("file_path", ""))
+        if not fp.is_file():
+            continue
+        indexed_paths.add(str(fp.resolve()).casefold())
+        result = process_file(
+            fp,
+            target_doc_id=doc["id"],
+            display_filename=doc["filename"],
+        )
+        if result:
+            count += 1
+
+    if not dataset_dir.exists():
+        return count
+
     for fp in dataset_dir.iterdir():
         if fp.is_file() and not fp.name.startswith("."):
             ext = fp.suffix.lower()
-            if ext in EXTENSION_TO_TYPE:
+            if ext in EXTENSION_TO_TYPE and str(fp.resolve()).casefold() not in indexed_paths:
                 result = process_file(fp)
                 if result:
                     count += 1

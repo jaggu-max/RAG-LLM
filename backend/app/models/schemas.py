@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -30,6 +30,7 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=5000)
     model: str = Field(default="local_qwen")
     conversation_id: Optional[str] = None
+    attachment_ids: List[str] = Field(default_factory=list, max_length=4)
     use_knowledge_base: bool = True
 
 
@@ -68,6 +69,47 @@ class ChatResponse(BaseModel):
     conversation_id: Optional[str] = None
 
 
+# ── Local Image Generation ──────────────────────────────
+
+class ImageGenerationRequest(BaseModel):
+    prompt: str = Field(..., min_length=3, max_length=1000)
+    resolution: Literal["384x384", "512x512", "512x768", "768x512"] = "512x512"
+    conversation_id: Optional[str] = None
+    record_in_conversation: bool = False
+
+    @field_validator("prompt")
+    @classmethod
+    def prompt_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Prompt must not be blank")
+        return value.strip()
+
+
+class ImageGenerationJobResponse(BaseModel):
+    image_id: str
+    status: Literal["queued", "generating", "completed", "failed"]
+    prompt: str
+    resolution: str
+    created_at: str
+    conversation_id: Optional[str] = None
+    image_url: Optional[str] = None
+    download_url: Optional[str] = None
+    error: Optional[str] = None
+
+
+class ImageGenerationHistoryResponse(BaseModel):
+    images: List[ImageGenerationJobResponse]
+
+
+class ImageEngineStatusResponse(BaseModel):
+    status: Literal["online", "offline", "generating"]
+    active_jobs: int = 0
+    checkpoint_ready: Optional[bool] = None
+    checkpoint_error: Optional[str] = None
+    checkpoint_download_url: Optional[str] = None
+    checkpoint_directory: Optional[str] = None
+
+
 # ── Documents ────────────────────────────────────────────
 
 class DocumentResponse(BaseModel):
@@ -80,6 +122,7 @@ class DocumentResponse(BaseModel):
     indexed_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     file_hash: str = ""
+    error_message: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):
@@ -91,6 +134,21 @@ class DocumentUploadResponse(BaseModel):
     message: str
     document_id: str
     filename: str
+    status: DocumentStatus = DocumentStatus.PENDING
+
+
+class DocumentBatchItemResponse(BaseModel):
+    filename: str
+    document_id: Optional[str] = None
+    status: DocumentStatus
+    error_message: Optional[str] = None
+
+
+class DocumentBatchUploadResponse(BaseModel):
+    documents: List[DocumentBatchItemResponse]
+    total: int
+    accepted: int
+    rejected: int
 
 
 # ── Health ───────────────────────────────────────────────

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import time
+from pathlib import Path
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 import httpx
@@ -158,6 +160,72 @@ class LocalQwenProvider:
 
         return f"Local Qwen (Ollama) error: {err_str}"
 
+    def generate_with_images(
+        self,
+        prompt: str,
+        image_paths: List[str],
+        system_prompt: str = "",
+    ) -> Tuple[str, str]:
+        """Answer a prompt using an installed Ollama vision model and local images."""
+        vision_markers = (
+            "gemma3",
+            "llava",
+            "bakllava",
+            "minicpm-v",
+            "qwen2.5vl",
+            "qwen3-vl",
+            "llama3.2-vision",
+            "moondream",
+        )
+        models = self.discover_models(force_refresh=True)
+        vision_model = next(
+            (model for model in models if any(marker in model.lower() for marker in vision_markers)),
+            None,
+        )
+        if not vision_model:
+            raise RuntimeError(
+                "No vision-capable Ollama model is installed. "
+                "Install one, for example with `ollama pull gemma3:4b`, then try again."
+            )
+
+        encoded_images = [
+            base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
+            for image_path in image_paths
+        ]
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({
+            "role": "user",
+            "content": prompt,
+            "images": encoded_images,
+        })
+        payload = {
+            "model": vision_model,
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": 0.2,
+                "num_predict": 512,
+                "num_ctx": 4096,
+            },
+        }
+
+        try:
+            root_url = self._base_url.replace("/v1", "").rstrip("/")
+            timeout = httpx.Timeout(connect=5.0, read=240.0, write=30.0, pool=5.0)
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(f"{root_url}/api/chat", json=payload)
+                response.raise_for_status()
+                answer = response.json().get("message", {}).get("content", "").strip()
+                if not answer:
+                    raise RuntimeError("The Ollama vision model returned an empty response.")
+                return answer, vision_model
+        except Exception as exc:
+            error_message = self.format_error_message(exc)
+            log.error("Ollama vision generation failed: %s", error_message)
+            raise RuntimeError(error_message) from exc
+
 
     def generate(
         self,
@@ -165,9 +233,9 @@ class LocalQwenProvider:
         system_prompt: str = "",
         model_name: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 512,
     ) -> str:
-        """Generate response using Ollama /v1/chat/completions or native /api/chat."""
+        """Generate a bounded response directly through Ollama's native API."""
         model_id = model_name if (model_name and model_name.lower() != "local_qwen" and model_name.lower() != "gemini") else self.get_selected_model()
 
         messages = []
@@ -175,45 +243,29 @@ class LocalQwenProvider:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        payload = {
-            "model": model_id,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
-        }
-
         try:
-            with httpx.Client(timeout=120.0) as client:
-                # 1. Try OpenAI-compatible endpoint
-                try:
-                    res = client.post(f"{self._base_url}/chat/completions", json=payload)
-                    if res.status_code == 200:
-                        data = res.json()
-                        choices = data.get("choices", [])
-                        if choices and len(choices) > 0:
-                            content = choices[0].get("message", {}).get("content", "")
-                            if content:
-                                return content.strip()
-                except Exception as e:
-                    log.warning("OpenAI-compatible endpoint failed: %s. Trying native /api/chat", e)
+            root_url = self._base_url.replace("/v1", "").rstrip("/")
+            native_payload = {
+                "model": model_id,
+                "messages": messages,
+                "stream": False,
+                "options": {
+                    "temperature": temperature,
+                    "num_predict": max_tokens,
+                    "num_ctx": 4096,
+                },
+            }
+            if "qwen3" in model_id.lower():
+                native_payload["think"] = False
 
-                # 2. Fallback to native Ollama POST /api/chat
-                root_url = self._base_url.replace("/v1", "")
-                native_payload = {
-                    "model": model_id,
-                    "messages": messages,
-                    "stream": False,
-                    "options": {"temperature": temperature},
-                }
-                res_native = client.post(f"{root_url}/api/chat", json=native_payload)
-                res_native.raise_for_status()
-                data_native = res_native.json()
-                content = data_native.get("message", {}).get("content", "")
+            timeout = httpx.Timeout(connect=5.0, read=240.0, write=30.0, pool=5.0)
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(f"{root_url}/api/chat", json=native_payload)
+                response.raise_for_status()
+                content = response.json().get("message", {}).get("content", "")
                 if content:
                     return content.strip()
-
-                return "No response returned from Local Qwen / Ollama."
+                raise RuntimeError("No response returned from Local Qwen / Ollama.")
 
         except Exception as e:
             err_msg = self.format_error_message(e)
@@ -226,7 +278,7 @@ class LocalQwenProvider:
         system_prompt: str = "",
         model_name: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 512,
     ) -> AsyncGenerator[str, None]:
         """Stream response from Ollama /v1/chat/completions or native /api/chat."""
         try:
@@ -241,14 +293,21 @@ class LocalQwenProvider:
         messages.append({"role": "user", "content": prompt})
 
         try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
+            timeout = httpx.Timeout(connect=5.0, read=240.0, write=30.0, pool=5.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 root_url = self._base_url.replace("/v1", "")
                 native_payload = {
                     "model": model_id,
                     "messages": messages,
                     "stream": True,
-                    "options": {"temperature": temperature},
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": max_tokens,
+                        "num_ctx": 4096,
+                    },
                 }
+                if "qwen3" in model_id.lower():
+                    native_payload["think"] = False
                 async with client.stream("POST", f"{root_url}/api/chat", json=native_payload) as res:
                     if res.status_code != 200:
                         yield f"Error: {self.format_error_message(RuntimeError(f'HTTP {res.status_code}'))}"

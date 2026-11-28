@@ -5,11 +5,12 @@ import AssistantPage from './pages/AssistantPage';
 import KnowledgeBasePage from './pages/KnowledgeBasePage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import SettingsPage from './pages/SettingsPage';
-import { getHealth, getModels, getConversations, createConversation, deleteConversation } from './services/api';
-import type { HealthStatus, ModelInfo, Conversation } from './types';
+import { getHealth, getModels, getConversations, getImageEngineStatus, createConversation, deleteConversation } from './services/api';
+import type { HealthStatus, ImageEngineStatus, ModelInfo, Conversation } from './types';
 
 function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [imageEngineStatus, setImageEngineStatus] = useState<ImageEngineStatus | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState('local_qwen');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -69,6 +70,25 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refreshImageEngineStatus = async () => {
+      try {
+        const status = await getImageEngineStatus();
+        if (active) setImageEngineStatus(status);
+      } catch {
+        if (active) setImageEngineStatus({ status: 'offline', active_jobs: 0 });
+      }
+    };
+
+    refreshImageEngineStatus();
+    const interval = window.setInterval(refreshImageEngineStatus, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
 
   const handleNewChat = async () => {
     try {
@@ -108,6 +128,7 @@ function App() {
 
         <Sidebar
           health={health}
+          imageEngineStatus={imageEngineStatus}
           isOpen={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           conversations={conversations}
@@ -134,6 +155,7 @@ function App() {
             <Route path="/assistant" element={
               <AssistantPage
                 models={models}
+                imageEngineStatus={imageEngineStatus}
                 selectedModel={selectedModel}
                 onModelChange={setSelectedModel}
                 activeConversationId={activeConversationId}

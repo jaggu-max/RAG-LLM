@@ -10,8 +10,9 @@ from pathlib import Path
 from app.core.config import settings
 
 ALLOWED_EXTENSIONS = {
-    ".pdf", ".docx", ".txt", ".md", ".csv", ".xlsx", ".xls",
-    ".pptx", ".json", ".png", ".jpg", ".jpeg", ".rtf", ".ods", ".odt",
+    ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
+    ".txt", ".rtf", ".csv", ".md", ".html", ".htm", ".json",
+    ".jpg", ".jpeg", ".png", ".webp", ".ods", ".odt",
 }
 
 MAX_UPLOAD_BYTES = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
@@ -34,7 +35,7 @@ def validate_file_extension(filename: str) -> bool:
 
 
 def validate_file_size(size_bytes: int) -> bool:
-    return 0 < size_bytes <= MAX_UPLOAD_BYTES
+    return 0 < size_bytes <= settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
 
 def prevent_path_traversal(filepath: str, base_dir: str) -> bool:
