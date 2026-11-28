@@ -313,19 +313,19 @@ The available resolutions are 384 × 384 (8 steps), 512 × 512, 512 × 768, and 
 
 After the one-time installation, starting NEXUS only requires running the services. **Do not repeat** `pip install`, `npm.cmd install`, `ollama pull`, ComfyUI cloning, or checkpoint downloads.
 
-These copy-paste commands are for this checkout at `C:\Users\jagad\Downloads\rag llm\RAG-LLM`. If you move the project, update that path in the commands. Start each service in its **own PowerShell terminal**, in this order:
+Open each PowerShell terminal at the project root (the folder containing `backend` and `frontend`). The commands below use relative paths, so they work wherever you cloned the project. Start each service in its **own PowerShell terminal**, in this order:
 
 1. **Ollama:** Open the Ollama app. In a PowerShell terminal, `ollama list` confirms models are installed. If Ollama's server is not running, run `ollama serve` in that terminal. Do not start a second server if the Ollama app is already running.
 2. **Backend:** In a terminal, start (or restart) the backend:
    ```powershell
-   Set-Location 'C:\Users\jagad\Downloads\rag llm\RAG-LLM\backend'
+   Set-Location .\backend
    $env:PYTHONUTF8 = "1"
    $env:PYTHONIOENCODING = "utf-8"
    .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
    ```
 3. **Frontend:** In another terminal:
    ```powershell
-   Set-Location 'C:\Users\jagad\Downloads\rag llm\RAG-LLM\frontend'
+   Set-Location .\frontend
    npm.cmd run dev -- --host 127.0.0.1
    ```
 4. **Image generation (optional):** If you want to generate images, start ComfyUI in another terminal:
